@@ -1,0 +1,545 @@
+% =====================================================================
+% HOW TO EDIT THIS PAPER  (full instructions: README_EDITING.md)
+% ---------------------------------------------------------------------
+% 1. Compile:  latexmk -pdf main.tex      (or upload this folder to Overleaf)
+% 2. Red [TODO: ...] markers = things you still have to fill in or confirm.
+%    Search this file for "\todo{" . Fix each one, then delete the marker.
+% 3. Figures live in the figures/ folder. Replace a file with the same
+%    name (e.g. figures/original_seccio.png) and recompile.
+% 4. Numbers in the tables come from your simulator output: if you re-run
+%    the simulation with new settings, update Tables 3, 5, 6 and 7 by hand.
+% 5. To hide all TODO markers for the final version, change the
+%    \newcommand{\todo}... line below to:  \newcommand{\todo}[1]{}
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\captionsetup{font=small,labelfont=bf}
+\setlist{itemsep=2pt,topsep=4pt}
+
+% ---------------------------------------------------------------
+% Editing helper: anything the author still has to fill in or
+% confirm is marked in red. Search for "TODO" in this file.
+% To hide all markers, change the definition to {#1} or {}.
+% ---------------------------------------------------------------
+\newcommand{\todo}[1]{{\color{red}[\textbf{TODO:} #1]}}
+
+% Notation shortcuts
+\newcommand{\ClA}{C_{l}A}
+\newcommand{\CdA}{C_{d}A}
+\newcommand{\kmh}{\,\mathrm{km/h}}
+
+\title{\textbf{Ranking Rear-Wing Designs by Lap Time:\\
+From CFD Downforce and Drag to a Quasi-Steady-State\\
+Lap-Time Simulation on Real Circuits}}
+\author{Enzo Mitjavila\\[2pt]
+\small Cornell University \todo{confirm affiliation / add email, GitHub and LinkedIn links}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+% =====================================================================
+\begin{abstract}
+Rear-wing designs are often compared through their lift-to-drag ratio $L/D$, yet a lap is not driven on a ratio.
+This paper presents a workflow that converts the steady-state CFD downforce and drag of arbitrary rear wings into lap times, with the goal of \emph{ranking} the wings on real circuits.
+Five rear-wing configurations (a two-element baseline designed by the author in CAD, a flap-angle variant, and three wings based on the Selig S1223 airfoil) were simulated in free air at 250~km/h.
+Their forces were converted into downforce and drag areas and used in a quasi-steady-state, point-mass lap-time simulation (friction circle, forward and backward integration) run on minimum-curvature racing lines of six circuits.
+The ranking of the wings changes with the circuit.
+The wing with the highest $L/D$ ($3.20$) and lowest drag is the fastest at Monza ($0.637$~s faster than the baseline) and Spa ($0.550$~s), but only third at Suzuka and $0.474$~s \emph{slower} than the baseline at Budapest.
+A balanced wing that keeps $95.5\%$ of the baseline downforce for $84.7\%$ of its drag is fastest at Silverstone, Suzuka and Catalunya and ties with the baseline at Budapest.
+The model is deliberately simple: it ranks wings, it does not predict real lap times, the wings were simulated without the car body, and it has not yet been validated against telemetry.
+\end{abstract}
+
+\noindent\textbf{Keywords:} rear wing, motorsport aerodynamics, CAD, CFD, lap-time simulation, quasi-steady-state, point-mass model, Formula~1
+
+% =====================================================================
+\section{Introduction}
+
+The rear wing is one of the main sources of downforce on a single-seater, and it is also a large source of drag.
+A designer who has several candidate wings, each with its own CFD-predicted downforce $F_z$ and drag $F_x$, needs a way to decide which one is best.
+A common shortcut is the lift-to-drag ratio $L/D = F_z/F_x$.
+The shortcut is attractive because it is a single number, but a lap time is not a function of a ratio: downforce raises the speed a car can carry through corners and under braking, whereas drag limits the speed reached on straights, and different circuits weight these two effects differently.
+
+The aim of this work is to provide a transparent, reproducible and fast way to \emph{translate CFD forces into lap time}, so that candidate wings can be ranked on any circuit for which a racing line is available.
+The contributions are:
+\begin{enumerate}
+  \item a workflow that takes the downforce and drag (in newtons, at a reference speed) of an arbitrary wing, listed in a single CSV file, and returns its lap time on a chosen circuit;
+  \item a quasi-steady-state point-mass lap-time simulator, implemented in Python with \texttt{numpy}, \texttt{scipy} and \texttt{matplotlib}, that uses real racing lines from an open database;
+  \item a comparison of five rear wings on six circuits, where the baseline wing geometry was designed in CAD by the author and the forces of all wings come from the author's own CFD, showing that the best wing depends on the circuit and that $L/D$ alone does not identify it.
+\end{enumerate}
+
+The work builds on the author's earlier experimental study of how the angle of attack of a front wing affects the drag area of a scale Formula~1 model in a small wind tunnel \todo{keep or delete this sentence; add a reference to the IA if you want to cite it}.
+
+The paper is organised as follows. Section~\ref{sec:background} introduces the aerodynamic quantities and the corner/straight trade-off. Section~\ref{sec:methods} describes the CFD inputs, the track representation and the lap-time model. Section~\ref{sec:results} presents the CFD fields, the aerodynamic areas, a detailed case study at Suzuka and the comparison on six circuits. Section~\ref{sec:discussion} discusses why $L/D$ does not decide the lap, Section~\ref{sec:limits} lists the limitations, and Section~\ref{sec:future} gives the validation plan.
+
+% =====================================================================
+\section{Background}\label{sec:background}
+
+\subsection{Aerodynamic areas}
+
+At speed $v$ the aerodynamic downforce and drag acting on the car are
+\begin{equation}
+F_z = \tfrac12\rho\,\ClA\,v^2, \qquad F_x = \tfrac12\rho\,\CdA\,v^2,
+\label{eq:forces}
+\end{equation}
+where $\rho$ is the air density and $\ClA$ and $\CdA$ are the downforce area and the drag area (coefficient times reference area, in m$^2$).
+Throughout this paper $\ClA$ is positive for downforce.
+If a CFD run at a reference speed $v_\mathrm{ref}$ gives a downforce $F_{z,\mathrm{ref}}$ and a drag $F_{x,\mathrm{ref}}$, then
+\begin{equation}
+\ClA = \frac{F_{z,\mathrm{ref}}}{q_\mathrm{ref}}, \qquad
+\CdA = \frac{F_{x,\mathrm{ref}}}{q_\mathrm{ref}}, \qquad
+q_\mathrm{ref} = \tfrac12\rho\,v_\mathrm{ref}^2 .
+\label{eq:areas}
+\end{equation}
+The forces are assumed to scale with $v^2$, i.e.\ Reynolds-number effects are neglected.
+
+\subsection{Corners versus straights}
+
+In a steady corner of curvature $\kappa = 1/R$ a car with mass $m$ and tyre friction coefficient $\mu$ needs a lateral force $m v^2\kappa$, while the tyres can provide at most $\mu\,(mg + F_z)$.
+Equating the two gives
+\begin{equation}
+v^2\left(\kappa - \mu\,a_\mathrm{aero}\right) = \mu g,
+\qquad
+a_\mathrm{aero} = \frac{\rho\,\ClA}{2m},
+\label{eq:corner}
+\end{equation}
+so that the grip-limited corner speed is $v_c = \sqrt{\mu g / (\kappa-\mu a_\mathrm{aero})}$ and increases with $\ClA$.
+On a straight, when engine power $P$ balances drag (neglecting rolling resistance),
+\begin{equation}
+P \approx \tfrac12\rho\,\CdA\,v_\mathrm{top}^3
+\quad\Rightarrow\quad
+v_\mathrm{top}\propto \left(\CdA\right)^{-1/3}.
+\label{eq:vtop}
+\end{equation}
+Downforce therefore pays off in corners and braking zones with a strong effect, while drag reduction pays off on straights with a weak ($-1/3$ power) effect.
+The best wing is the one whose combination of $\ClA$ and $\CdA$ minimises the time of a particular lap, and this depends on the circuit.
+
+% =====================================================================
+\section{Methods}\label{sec:methods}
+
+\subsection{Rear-wing CFD}\label{sec:cfd}
+
+Five rear-wing configurations were simulated, all at a freestream speed of 250~km/h ($69.4$~m/s) with an air density of $1.225$~kg/m$^3$ ($q_\mathrm{ref}=2953.8$~Pa).
+The simulations are steady-state RANS, and each wing yields one value of downforce and one value of drag.
+The wings were simulated in free air: there is no car body, no wheels, no ground effect and no interaction with the diffuser or with the front-wing wake.
+The configurations are:
+\begin{itemize}
+  \item \textbf{Original}: the baseline two-element wing (main plane and flap, Fig.~\ref{fig:cfd1}), designed and modelled in CAD by the author using Autodesk Fusion; this is the reference of all comparisons;
+  \item \textbf{Flap $-15$}: a variant of the baseline with the flap changed by $-15$ \todo{confirm meaning: flap angle reduced by $15^\circ$?};
+  \item \textbf{S1223 v1, v2, v3}: three wings based on the Selig S1223 high-lift airfoil \cite{selig1997} \todo{describe what differs between v1, v2 and v3 (elements, angle of attack, flap, endplates\ldots)}.
+\end{itemize}
+Table~\ref{tab:cfdsetup} summarises the CFD set-up; items still to be confirmed are marked in red.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Item & Value \\
+\midrule
+Solver and software & \todo{e.g.\ SimScale / other} \\
+Flow model & Steady-state RANS \\
+Turbulence model & \todo{e.g.\ $k$--$\omega$ SST} \\
+Freestream speed & 250~km/h ($69.4$~m/s) \\
+Air density & $1.225$~kg/m$^3$ \\
+Geometry & 3D wing in free air (tip vortices are resolved, Fig.~\ref{fig:cfd2}) \\
+CAD software & Autodesk Fusion (baseline wing designed by the author) \\
+Half or full model & \todo{half / full} \\
+Domain size & \todo{length $\times$ width $\times$ height} \\
+Mesh & \todo{number of cells, refinement, boundary-layer treatment} \\
+Wing span, chord, angle of attack & \todo{values} \\
+Convergence criterion & \todo{residuals / force stability} \\
+Extracted quantities & Integrated downforce and drag on the wing \\
+\bottomrule
+\end{tabular}
+\caption{CFD set-up used for all five wings (identical set-up is required for a fair ranking).}
+\label{tab:cfdsetup}
+\end{table}
+
+\subsection{Track representation}
+
+The racing lines come from the open TUM FTM racetrack database \cite{tumdb}, which contains minimum-curvature racing lines of 25 circuits as $(x,y)$ coordinates in metres (LGPL-3.0 licence); only the $x$ and $y$ columns are used.
+For each circuit:
+\begin{enumerate}
+  \item the line is closed and a smooth periodic spline is fitted to it;
+  \item the spline is sampled finely to measure its length, and then re-sampled at points equally spaced in arc length, with a spacing $\Delta s\approx 2$~m;
+  \item the curvature at each point is computed from the first and second derivatives of the spline,
+  \begin{equation}
+  \kappa = \frac{\left|x'y''-y'x''\right|}{\left(x'^2+y'^2\right)^{3/2}} .
+  \label{eq:kappa}
+  \end{equation}
+\end{enumerate}
+The six circuits used here and their lengths obtained with this procedure are Monza ($5757$~m), Spa-Francorchamps ($6933$~m), Silverstone ($5794$~m), Suzuka ($5744$~m), Circuit de Barcelona-Catalunya ($4566$~m) and the Hungaroring (``Budapest'', $4310$~m).
+There is no elevation, banking or track-width information.
+
+\subsection{Vehicle and lap-time model}\label{sec:model}
+
+The car is a point mass of constant mass $m$ driven by a power $P$ at the wheels, with a constant tyre--road friction coefficient $\mu$.
+The total aerodynamic areas of the car are the sum of those of the car body without the rear wing and those of the rear wing under test,
+\begin{equation}
+\ClA^\mathrm{tot} = \ClA^\mathrm{body} + \ClA^\mathrm{wing}, \qquad
+\CdA^\mathrm{tot} = \CdA^\mathrm{body} + \CdA^\mathrm{wing}.
+\end{equation}
+The vehicle parameters (Table~\ref{tab:params}) are \emph{assumptions}, not team data. The same values are used for all wings and circuits.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}llr@{}}
+\toprule
+Parameter & Symbol & Value \\
+\midrule
+Mass & $m$ & 800~kg \\
+Power at the wheels & $P$ & 740~kW \\
+Tyre friction coefficient (constant) & $\mu$ & 1.75 \\
+Rolling-resistance coefficient & $c_{rr}$ & 0.012 \\
+Downforce area of the body without rear wing & $\ClA^\mathrm{body}$ & 3.6~m$^2$ \\
+Drag area of the body without rear wing & $\CdA^\mathrm{body}$ & 0.85~m$^2$ \\
+Air density & $\rho$ & 1.225~kg/m$^3$ \\
+Gravity & $g$ & 9.81~m/s$^2$ \\
+Numerical speed cap & $v_\mathrm{max}$ & 120~m/s \\
+Point spacing & $\Delta s$ & $\approx 2$~m \\
+\bottomrule
+\end{tabular}
+\caption{Vehicle and numerical parameters of the lap-time simulator.}
+\label{tab:params}
+\end{table}
+
+\paragraph{Step 1: corner speed limit.}
+At every point $i$ of the lap the speed limit imposed by the grip available in the corner follows from Eq.~\eqref{eq:corner},
+\begin{equation}
+v_{c,i}=\min\!\left(v_\mathrm{max},\ \sqrt{\frac{\mu g}{\kappa_i-\mu a_\mathrm{aero}}}\right),
+\end{equation}
+and $v_{c,i}=v_\mathrm{max}$ when $\kappa_i-\mu a_\mathrm{aero}\le 0$, i.e.\ when downforce alone exceeds the force needed to follow the curve at any speed.
+
+\paragraph{Step 2: friction circle.}
+When the car both turns and accelerates or brakes, the grip is shared between the lateral and the longitudinal directions.
+With the available total grip acceleration $a_g(v)=\mu\,(g+a_\mathrm{aero}v^2)$ and the lateral acceleration already used $a_\mathrm{lat}=v^2\kappa$, the longitudinal acceleration still available is
+\begin{equation}
+a_{x,\mathrm{grip}}(v,\kappa)=a_g\sqrt{\max\!\left(0,\,1-\left(\frac{a_\mathrm{lat}}{a_g}\right)^{2}\right)} .
+\end{equation}
+
+\paragraph{Step 3: forward pass (acceleration).}
+Starting at the slowest corner of the lap (the point with the lowest $v_c$) and going around the lap, the speed is integrated with
+\begin{align}
+a_x &= \min\!\left(\frac{P}{m\,v},\ a_{x,\mathrm{grip}}\right) - \frac{\rho\,\CdA^\mathrm{tot}}{2m}\,v^2 - c_{rr}\,g,\\
+v_{i+1} &= \min\!\left(v_{c,i+1},\ \sqrt{v_i^2+2a_x\,\Delta s}\right),
+\end{align}
+so the acceleration is limited by engine power or by tyre grip (whichever is smaller) minus drag and rolling resistance.
+
+\paragraph{Step 4: backward pass (braking).}
+Going backwards from the end of the same ordered lap, the braking deceleration is the available tyre grip plus the help of drag and rolling resistance,
+\begin{align}
+a_b &= a_{x,\mathrm{grip}} + \frac{\rho\,\CdA^\mathrm{tot}}{2m}\,v^2 + c_{rr}\,g,\\
+v_{i-1} &= \min\!\left(v_{f,i-1},\ \sqrt{v_i^2+2a_b\,\Delta s}\right),
+\end{align}
+where $v_f$ is the speed from the forward pass.
+The final speed profile is the one returned by the backward pass, which is by construction the lower of the two passes.
+
+\paragraph{Step 5: lap time.}
+The lap time is the sum over all segments of the distance divided by the mean speed of the segment,
+\begin{equation}
+T=\sum_i \frac{\Delta s}{\tfrac12\left(v_i+v_{i+1}\right)},
+\end{equation}
+with the last point connected to the first one.
+
+\subsection{Implementation and reproducibility}
+
+The simulator is a single Python script (\texttt{lap\_time\_better.py}, steps 0--8) using \texttt{numpy}, \texttt{scipy} and \texttt{matplotlib}.
+The wings are read from a CSV file (\texttt{wings.csv}) with three columns: name, downforce in N and drag in N at 250~km/h; the first row is the reference wing.
+Adding a wing therefore only requires adding a row to the file, provided that the CFD set-up is identical to that of the other wings (speed, half or full model, 2D or 3D, domain and turbulence model).
+For a chosen circuit the script prints the lap times, draws the track coloured by curvature and by speed, and writes a three-page summary PDF (track map and lap-time comparison, speed comparison along the lap, and CFD images of the fastest wing).
+The code, the wings file, the racing lines and the CFD images are available at \todo{GitHub URL}.
+
+% =====================================================================
+\section{Results}\label{sec:results}
+
+\subsection{CFD fields}
+
+Figure~\ref{fig:cfd1} shows the pressure coefficient and the velocity field around a section of the baseline wing located 10~cm from the symmetry plane.
+A region of high pressure ($C_p$ up to about $1$) forms on the upper side of the wing, and a suction region (down to $C_p\approx -3$ near the leading edge) forms underneath, which produces the downforce.
+The flow accelerates under the wing (velocity up to about $1.6\,U_\infty$), and a thick low-velocity wake with recirculation leaves the trailing edge of the flap and is deflected upwards behind the wing.
+Figure~\ref{fig:cfd2} shows the wake in a cross-plane 80~cm behind the wing, looking forward: the velocity deficit is largest at the centre and two vortices are visible near the wing tips, at roughly $y\approx\pm 440$~mm and $z\approx 410$~mm.
+These vortex structures are the origin of part of the induced drag and of the wake that a following car or the rest of the rear of the car would experience.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.68\textwidth]{figures/original_seccio.png}
+\caption{Baseline wing (``Original''), section 10~cm from the symmetry plane. Top: pressure coefficient $C_p$. Bottom: velocity magnitude $|U|/U_\infty$ and streamlines. Flow goes from left to right. The plot titles and axis labels are in Catalan: ``Pressi\'o al voltant de l'aler\'o'' = pressure around the wing; ``Velocitat i l\'inies de corrent'' = velocity and streamlines; ``Coeficient de pressi\'o'' = pressure coefficient. \todo{confirm the wing shown; regenerate in English if desired}}
+\label{fig:cfd1}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.68\textwidth]{figures/original_estela.png}
+\caption{Baseline wing, wake in a cross-plane 80~cm behind the wing (looking forward): $|U|/U_\infty$ and in-plane streamlines. Two wing-tip vortices and the central velocity deficit are visible. Labels are in Catalan: ``Pla transversal 80 cm darrere l'aler\'o'' = cross-plane 80~cm behind the wing; ``estela i v\`ortexs'' = wake and vortices; ``envergadura'' = span.}
+\label{fig:cfd2}
+\end{figure}
+
+\subsection{Aerodynamic areas of the wings}
+
+Table~\ref{tab:wings} lists the CFD forces and the resulting areas from Eq.~\eqref{eq:areas}, together with the totals used in the lap simulation.
+Relative to the baseline, Flap~$-15$ keeps $95.5\%$ of the downforce while reducing the drag to $84.7\%$, which raises $L/D$ from $2.50$ to $2.82$.
+S1223~v1 has the highest $L/D$ ($3.20$) but only $70.8\%$ of the baseline downforce, for $55.4\%$ of its drag.
+The wings do not lie on a single trade-off line: S1223~v2 and v3 have similar downforce and drag to each other, but v3 has $L/D = 3.01$ against $2.67$ for v2.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+Wing & $F_z$ (N) & $F_x$ (N) & $L/D$ & $\ClA$ & $\CdA$ & $F_z$ rel. & $F_x$ rel. & $\ClA^\mathrm{tot}$ & $\CdA^\mathrm{tot}$ \\
+ & & & & (m$^2$) & (m$^2$) & (\%) & (\%) & (m$^2$) & (m$^2$) \\
+\midrule
+Original & 2570 & 1028 & 2.50 & 0.870 & 0.348 & 100.0 & 100.0 & 4.470 & 1.198 \\
+Flap $-15$ & 2454 & 871 & 2.82 & 0.831 & 0.295 & 95.5 & 84.7 & 4.431 & 1.145 \\
+S1223 v1 & 1820 & 569 & 3.20 & 0.616 & 0.193 & 70.8 & 55.4 & 4.216 & 1.043 \\
+S1223 v2 & 1855 & 694 & 2.67 & 0.628 & 0.235 & 72.2 & 67.5 & 4.228 & 1.085 \\
+S1223 v3 & 2066 & 686 & 3.01 & 0.699 & 0.232 & 80.4 & 66.7 & 4.299 & 1.082 \\
+\bottomrule
+\end{tabular}
+\caption{Rear-wing CFD results at 250~km/h and derived areas. ``rel.'' is relative to the Original wing. The totals add the assumed body values of Table~\ref{tab:params}.}
+\label{tab:wings}
+\end{table}
+
+\subsection{Effect of downforce on corner speed}
+
+Table~\ref{tab:corner} shows the grip-limited corner speed of Eq.~\eqref{eq:corner} for corners of different radii.
+Downforce matters most in medium and fast corners: at $R=100$~m the limit is $149.2$~km/h without any downforce and $226$--$236$~km/h with the aerodynamic areas of Table~\ref{tab:wings}.
+The difference between the wings is small in slow corners ($0.6$~km/h at $R=30$~m between the baseline and S1223~v1) and larger at $R=100$~m ($9.4$~km/h).
+For radii above about $170$~m ($R_\mathrm{crit}=2m/(\mu\rho\,\ClA^\mathrm{tot})$, i.e.\ $167$~m for the baseline and $177$~m for S1223~v1) the model is never grip-limited, which is a consequence of the linear-in-$v^2$ downforce model.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Corner radius $R$ & Original & Flap $-15$ & S1223 v1 \\
+\midrule
+30 m  & 90.2 & 90.1 & 89.6 \\
+60 m  & 144.4 & 144.0 & 142.1 \\
+100 m & 235.5 & 234.0 & 226.1 \\
+200 m & no limit & no limit & no limit \\
+500 m & no limit & no limit & no limit \\
+\midrule
+100 m, no downforce & \multicolumn{3}{c}{149.2} \\
+\bottomrule
+\end{tabular}
+\caption{Maximum grip-limited corner speed (km/h) for three of the wings.}
+\label{tab:corner}
+\end{table}
+
+\subsection{Case study: Suzuka}
+
+Table~\ref{tab:suzuka} gives the simulated lap at Suzuka and Fig.~\ref{fig:suzuka} the speed along the lap.
+Flap~$-15$ is the fastest wing ($1{:}26.014$), $0.168$~s faster than the baseline.
+S1223~v1 has the highest top speed (370~km/h against 356~km/h for the baseline) and the best $L/D$, but it is only the third fastest and gains just $0.025$~s on the baseline.
+Figure~\ref{fig:suzuka} shows why: the lower-downforce wings are up to about $14$--$15$~km/h faster than the baseline at the end of the long straights, but at the start of each braking zone and corner they are up to about $20$~km/h slower, and they take a long distance to recover.
+The minimum speed on the lap is the same for all wings ($69$~km/h in the slowest corner, a point at which downforce has a small effect, Table~\ref{tab:corner}).
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lccrrr@{}}
+\toprule
+Wing & Lap time & vs Original (s) & Top (km/h) & Min (km/h) & $L/D$ \\
+\midrule
+Flap $-15$ & 1:26.014 & $-0.168$ & 361 & 69 & 2.82 \\
+S1223 v3 & 1:26.098 & $-0.084$ & 367 & 69 & 3.01 \\
+S1223 v1 & 1:26.157 & $-0.025$ & 370 & 69 & 3.20 \\
+Original & 1:26.182 & $0.000$ & 356 & 69 & 2.50 \\
+S1223 v2 & 1:26.348 & $+0.166$ & 366 & 69 & 2.67 \\
+\bottomrule
+\end{tabular}
+\caption{Simulated lap at Suzuka, sorted from fastest to slowest.}
+\label{tab:suzuka}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{figures/suzuka_speed_comparison.png}
+\caption{Suzuka. Top: simulated speed of the five wings along the lap. Bottom: speed difference with respect to the baseline wing (above zero means faster). Low-drag wings gain speed on the straights and lose it in the braking zones and corners.}
+\label{fig:suzuka}
+\end{figure}
+
+\subsection{Comparison on six circuits}
+
+Table~\ref{tab:gaps} gives the lap-time difference of every wing with respect to the baseline on the six circuits, and Figs.~\ref{fig:grid} and \ref{fig:bars} summarise the winners.
+The fastest wing is S1223~v1 at Monza and Spa, and Flap~$-15$ at Silverstone, Suzuka and Catalunya.
+At Budapest Flap~$-15$ is formally the fastest, but its advantage over the baseline is $0.001$~s, which is a tie.
+The same wing, S1223~v1, goes from $0.637$~s faster than the baseline at Monza to $0.474$~s slower at Budapest, a swing of $1.11$~s.
+S1223~v2 is never the best wing, and it is slower than the baseline at four of the six circuits.
+Ordering the circuits by the gain of S1223~v1 gives Monza, Spa, Silverstone, Suzuka, Catalunya and Budapest, consistent with the idea that circuits with long straights favour low drag and circuits dominated by corners favour downforce (this ordering is not quantified here; see Section~\ref{sec:future}).
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Circuit & Length (km) & Flap $-15$ & S1223 v1 & S1223 v2 & S1223 v3 & Fastest \\
+\midrule
+Monza & 5.757 & $-0.316$ & $\mathbf{-0.637}$ & $-0.347$ & $-0.514$ & S1223 v1 \\
+Spa & 6.933 & $-0.330$ & $\mathbf{-0.550}$ & $-0.228$ & $-0.466$ & S1223 v1 \\
+Silverstone & 5.794 & $\mathbf{-0.184}$ & $-0.078$ & $+0.127$ & $-0.121$ & Flap $-15$ \\
+Suzuka & 5.744 & $\mathbf{-0.168}$ & $-0.025$ & $+0.166$ & $-0.084$ & Flap $-15$ \\
+Catalunya & 4.566 & $\mathbf{-0.063}$ & $+0.242$ & $+0.341$ & $+0.115$ & Flap $-15$ \\
+Budapest & 4.310 & $-0.001$ & $+0.474$ & $+0.525$ & $+0.284$ & tie with Original \\
+\bottomrule
+\end{tabular}
+\caption{Simulated lap-time difference (s) with respect to the Original wing; negative means faster. Bold marks the best wing. Absolute lap times are in Appendix~\ref{app:laps}.}
+\label{tab:gaps}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{figures/winning_wing_by_circuit.png}
+\caption{Winning rear wing at each circuit in the simulation. Green: S1223~v1 (low drag, less downforce). Orange: Flap~$-15$ (balanced downforce and drag). The gain is relative to the baseline wing. Budapest is a tie with the baseline.}
+\label{fig:grid}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{figures/wing_gap_by_circuit.png}
+\caption{Lap time gained by each wing with respect to the baseline wing on each circuit (above zero means faster). A star marks the fastest wing at each circuit.}
+\label{fig:bars}
+\end{figure}
+
+\subsection{Order of magnitude check}
+
+Two simple checks give confidence that the simulator behaves sensibly.
+First, the power-limited top-speed scaling of Eq.~\eqref{eq:vtop} predicts that the change from the baseline ($\CdA^\mathrm{tot}=1.198$~m$^2$) to S1223~v1 ($1.043$~m$^2$) raises the top speed by $(1.198/1.043)^{1/3}=1.047$, i.e.\ from $357$ to about $374$~km/h at Monza, against $371.9$~km/h in the simulation (rolling resistance and the finite straight length explain the small difference).
+Second, the absolute lap time is optimistic, as expected for a perfect driver on the ideal line: at Catalunya the simulation gives $1{:}16.9$ for the baseline against a real pole position of $1{:}18.75$ in 2022, about $1.8$~s ($2.3\%$) faster, with the caveat that the layout in the database may differ from the layout used in 2022.
+
+% =====================================================================
+\section{Discussion}\label{sec:discussion}
+
+\paragraph{Why $L/D$ does not decide the lap.}
+Downforce and drag both change the lap time, but in opposite directions: more downforce makes the car faster in corners and braking zones, and less drag makes it faster on straights.
+A wing beats another one only if the time it gains in one place is larger than the time it loses in the other, and this balance depends on the circuit.
+On a circuit with long straights, such as Monza, saving drag is worth a lot, so a wing that gives up some downforce in exchange for much less drag wins.
+On a circuit dominated by corners, such as Budapest, downforce is worth more, and the same wing loses.
+The Suzuka speed traces (Fig.~\ref{fig:suzuka}) show both effects directly: the low-drag wings gain speed on the straights and lose it in the braking zones.
+The lift-to-drag ratio cannot capture this, because it judges every wing with one fixed rule (downforce divided by drag) that is the same on every circuit.
+The lap-time simulation replaces that fixed rule with the actual trade-off of each circuit, which is why the ranking in Table~\ref{tab:gaps} changes from one circuit to another.
+
+\paragraph{Reading the wings.}
+Flap~$-15$ gives up $4.5\%$ of the wing downforce for a $15.3\%$ reduction in wing drag, and it is better than the baseline on all circuits except for a tie at Budapest.
+S1223~v1 and v3 trade much more downforce for much less drag and are therefore the best choice only where straights dominate.
+Since the total areas include the body, the \emph{relative} changes of the whole car are smaller than those of the wing alone: S1223~v1 lowers $\ClA^\mathrm{tot}$ by $5.7\%$ and $\CdA^\mathrm{tot}$ by $12.9\%$.
+
+\paragraph{Size of the differences.}
+The differences between wings are small in absolute terms: up to about $0.6$~s on laps of $76$--$101$~s, i.e.\ up to about $0.8\%$ of the lap time.
+Differences of a few hundredths of a second, such as S1223~v1 against the baseline at Suzuka ($0.025$~s), should be treated as ties until the sensitivity to the assumed parameters has been studied.
+The ranking of wings is the reliable output of the tool; the absolute lap times are not.
+
+% =====================================================================
+\section{Limitations}\label{sec:limits}
+
+\paragraph{CFD.}
+The wings were simulated in free air, without the car body, wheels, ground effect or any interaction with the diffuser or the front-wing wake.
+A steady-state RANS simulation gives a single force per wing, whereas the real downforce changes with ride height, pitch, yaw and turbulence.
+Forces are scaled with $v^2$ and Reynolds-number effects are ignored.
+The body areas $\ClA^\mathrm{body}$ and $\CdA^\mathrm{body}$ are assumed constant and independent of the wing.
+
+\paragraph{Vehicle model.}
+It is a point mass: there is no weight transfer, no front/rear aerodynamic balance and no suspension.
+The tyre friction is constant (no load sensitivity, temperature or wear).
+There are no gearbox or gear shifts, no DRS and no hybrid energy deployment.
+There is no brake-torque limit, so the peak braking deceleration is much higher than in a real car (about $8g$ in this model).
+The mass is fixed (no fuel burn), and wind, air temperature and altitude are not considered.
+The assumed car parameters of Table~\ref{tab:params} are not team data.
+
+\paragraph{Track.}
+The racing line is a theoretical minimum-curvature line, not the line of a real driver, and the database contains no elevation, banking or track width.
+The layout version in the database may not match the current circuit (for example, the final chicane of Barcelona was removed in 2023).
+
+\paragraph{Numerics.}
+The curvature depends on the spline smoothing and on $\Delta s=2$~m, and $v_\mathrm{max}=120$~m/s is only a numerical cap and not a real top speed.
+
+\paragraph{Validation.}
+The simulator has not yet been validated against real telemetry.
+
+% =====================================================================
+\section{Validation Plan and Future Work}\label{sec:future}
+
+\begin{enumerate}
+  \item \textbf{Telemetry comparison.} Compare the simulated speed traces of the baseline with real speed traces obtained with the FastF1 library \cite{fastf1} on the same circuits, to check the shape of the speed profile (braking points, corner speeds, top speeds) and not only the lap time.
+  \item \textbf{Sensitivity analysis.} Repeat the ranking when the assumed parameters are varied (for example $\mu$ by $\pm10\%$, mass, power, $\ClA^\mathrm{body}$, $\CdA^\mathrm{body}$) to check which winners are robust and which are ties.
+  \item \textbf{Circuit characterisation.} Quantify the dependence of the winner on the circuit, for example by relating the gain of the low-drag wing to the fraction of the lap that is not grip-limited (at Monza $87.7\%$ of the points for the baseline), and extend the study to the other circuits of the database.
+  \item \textbf{Vehicle model.} Add a brake-torque limit, gear and power-delivery models, load-sensitive tyres and a longitudinal weight-transfer and aerodynamic-balance model; test the effect of DRS.
+  \item \textbf{CFD.} Repeat the CFD with the car body, wheels and diffuser, add a mesh-independence study, and check the Reynolds-number scaling of the forces.
+  \item \textbf{Optimisation.} Use the simulator as the objective of an automatic optimisation of the wing geometry for a given circuit.
+\end{enumerate}
+
+% =====================================================================
+\section{Conclusion}
+
+A workflow that turns CFD downforce and drag into lap time was built and used to rank five rear wings on six circuits.
+The ranking depends on the circuit: the lowest-drag wing, which has the best lift-to-drag ratio, is the fastest at Monza and Spa but one of the slowest at Catalunya and Budapest, while a balanced wing that keeps most of the downforce wins or ties on the remaining circuits.
+The lift-to-drag ratio alone therefore does not identify the best wing.
+The conclusions apply to the ranking of free-air wings under the stated assumptions; validation against telemetry and a sensitivity study are the next steps.
+
+\section*{Acknowledgements}
+The racing lines come from the TUM Institute of Automotive Technology racetrack database \cite{tumdb}, released under the LGPL-3.0 licence. The baseline rear wing was designed in Autodesk Fusion by the author, and the rear-wing CFD (Rear Wing 1.1) and the lap-time simulator are also the work of the author. \todo{add mentors, team or course acknowledgements if any}
+
+\begin{thebibliography}{9}
+\bibitem{selig1997} M.~S. Selig and J.~J. Guglielmo, ``High-lift low Reynolds number airfoil design,'' \emph{Journal of Aircraft}, vol.~34, no.~1, pp.~72--79, 1997.
+\bibitem{tumdb} TUM Institute of Automotive Technology (FTM), \emph{racetrack-database}, \url{https://github.com/TUMFTM/racetrack-database}, LGPL-3.0.
+\bibitem{heilmeier2020} A.~Heilmeier, A.~Wischnewski, L.~Hermansyah, J.~Betz and M.~Lienkamp, ``Minimum curvature trajectory planning and control for an autonomous race car,'' \emph{Vehicle System Dynamics}, vol.~58, no.~10, pp.~1497--1527, 2020.
+\bibitem{brayshaw2005} D.~L. Brayshaw and M.~F. Harrison, ``A quasi steady state approach to race car lap simulation in order to understand the effects of racing line and centre of gravity location,'' \emph{Proceedings of the Institution of Mechanical Engineers, Part D}, vol.~219, no.~6, pp.~725--739, 2005.
+\bibitem{milliken} W.~F. Milliken and D.~L. Milliken, \emph{Race Car Vehicle Dynamics}, SAE International, 1995.
+\bibitem{katz} J.~Katz, \emph{Race Car Aerodynamics: Designing for Speed}, Bentley Publishers.
+\bibitem{fastf1} \emph{Fast-F1}, open-source Python package for Formula~1 timing and telemetry data, \url{https://github.com/theOehrly/Fast-F1}.
+\end{thebibliography}
+
+% =====================================================================
+\clearpage
+\appendix
+\section{Absolute Simulated Lap Times}\label{app:laps}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Circuit & Original & Flap $-15$ & S1223 v1 & S1223 v2 & S1223 v3 \\
+\midrule
+Monza & 1:18.531 & 1:18.215 & 1:17.894 & 1:18.184 & 1:18.017 \\
+Spa & 1:41.277 & 1:40.947 & 1:40.727 & 1:41.049 & 1:40.811 \\
+Silverstone & 1:24.846 & 1:24.662 & 1:24.768 & 1:24.973 & 1:24.725 \\
+Suzuka & 1:26.182 & 1:26.014 & 1:26.157 & 1:26.348 & 1:26.098 \\
+Catalunya & 1:16.940 & 1:16.876 & 1:17.181 & 1:17.281 & 1:17.055 \\
+Budapest & 1:16.669 & 1:16.668 & 1:17.143 & 1:17.194 & 1:16.953 \\
+\bottomrule
+\end{tabular}
+\caption{Simulated lap times (m:ss.sss) for each wing and circuit. These are optimistic absolute values (perfect driver, ideal line) and should be used to compare wings only.}
+\end{table}
+
+\section{Structure of the Code}
+
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item \textbf{Step 0.} Choose the circuit (asks for a name in the racing-line folder).
+  \item \textbf{Step 1.} Constants and wing forces; conversion of CFD forces to $\ClA$ and $\CdA$.
+  \item \textbf{Step 2.} Maximum corner speed for a given radius and downforce area.
+  \item \textbf{Step 3.} Load a racing line, spline, resample at $\Delta s\approx 2$~m and compute the curvature.
+  \item \textbf{Step 4.} Corner speed limit at every point of the lap.
+  \item \textbf{Step 5.} Forward pass (power, friction circle, drag, rolling resistance).
+  \item \textbf{Step 6.} Backward pass (braking) and lap time.
+  \item \textbf{Step 6.5.} Create \texttt{wings.csv} if it does not exist.
+  \item \textbf{Step 7.} Read the wings from the CSV file and simulate all circuits.
+  \item \textbf{Step 8.} Summary PDF for the chosen circuit (track map coloured by speed, lap-time comparison, speed comparison, CFD images of the fastest wing).
+\end{itemize}
+
+\end{document}

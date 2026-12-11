@@ -1,0 +1,10 @@
+.DS_Store
+output/
+__pycache__/
+*.pyc
+*.aux
+*.log
+*.out
+*.fls
+*.fdb_latexmk
+paper/main.pdf
